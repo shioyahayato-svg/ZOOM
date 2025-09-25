@@ -1,33 +1,33 @@
+# --- 修正後のインポート ---
 import os.path
 import base64
 from email.mime.text import MIMEText
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
+# OAuth関連のインポートを削除し、サービスアカウント認証に必要なものだけを残す
+from google.oauth2.service_account import Credentials as ServiceAccountCredentials
 from googleapiclient.discovery import build
 import datetime
+
+# 【重要】キーファイル名を指定
+SERVICE_ACCOUNT_FILE = 'service_account_key.json' 
 
 # APIのスコープ
 SCOPES = ['https://www.googleapis.com/auth/gmail.compose', 'https://www.googleapis.com/auth/spreadsheets', 'https://www.googleapis.com/auth/calendar.readonly']
 
 # Gmailサービス取得
 def get_gmail_service():
-    """Shows basic usage of the Gmail API.
-    Lists the user's Gmail labels.
     """
-    creds = None
-    if os.path.exists('token.json'):
-        creds = Credentials.from_authorized_user_file('token.json', SCOPES)
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            flow = InstalledAppFlow.from_client_secrets_file(
-                'credentials.json', SCOPES)
-            creds = flow.run_local_server(port=0)
-        with open('token.json', 'w') as token:
-            token.write(creds.to_json())
+    サービスアカウントでGmail APIサービスを構築
+    """
+    # --- 認証部分をサービスアカウントに完全に切り替え ---
+    try:
+        # キーファイルから認証情報を読み込む
+        creds = ServiceAccountCredentials.from_json_keyfile_name(
+            SERVICE_ACCOUNT_FILE, scopes=SCOPES)
+    except Exception as e:
+        print(f"サービスアカウントキーの読み込みに失敗しました。ファイル名を確認してください: {e}")
+        return None
     
+    # Gmailサービスを構築
     return build('gmail', 'v1', credentials=creds)
 
 # メール作成・送信処理
@@ -35,9 +35,13 @@ def send_email_with_sheet_link(data, to_email, spreadsheet_id):
     """
     Creates and sends an email with the details of the business meeting and a link to the spreadsheet.
     """
+    # サービス取得は修正後のget_gmail_service()を使用
     service = get_gmail_service()
+    if not service:
+        print("Gmailサービスが利用できません。メール送信をスキップします。")
+        return
 
-    # 今日の日付を取得yyyy/mm/dd形式で
+    # 今日の日付を取得
     today_date = datetime.date.today().strftime('%Y/%m/%d')
     
     # 会社名と会議時間を取得
