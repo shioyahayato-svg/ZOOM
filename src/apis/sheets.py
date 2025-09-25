@@ -1,85 +1,64 @@
-import os.path
-import base64
-from email.mime.text import MIMEText
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
+import os
+import json # ★追加: JSON文字列をPythonの辞書に変換するために必要
+import httplib2
 from googleapiclient.discovery import build
-import datetime
+from googleapiclient.errors import HttpError
+# OAuth関連のインポートを削除し、サービスアカウント認証に必要なものだけを追加
+from google.oauth2.service_account import Credentials as ServiceAccountCredentials
 
-# APIのスコープ
-SCOPES = ['https://www.googleapis.com/auth/gmail.compose', 'https://www.googleapis.com/auth/spreadsheets', 'https://www.googleapis.com/auth/calendar.readonly']
+# 【重要】環境変数からJSONデータを読み込む
+SERVICE_ACCOUNT_DATA = os.getenv("GOOGLE_SA_CREDENTIALS")
 
-# Gmailサービス取得
-def get_gmail_service():
-    """Shows basic usage of the Gmail API.
-    Lists the user's Gmail labels.
-    """
-    creds = None
-    # 認証情報ファイル（token.json）のチェック
-    if os.path.exists('token.json'):
-        creds = Credentials.from_authorized_user_file('token.json', SCOPES)
-    # 認証情報がなければログイン処理
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            flow = InstalledAppFlow.from_client_secrets_file(
-                'credentials.json', SCOPES)
-            creds = flow.run_local_server(port=0)
-        # 認証情報を保存
-        with open('token.json', 'w') as token:
-            token.write(creds.to_json())
+# Google Sheetsのスコープ
+# 編集権限が必要なため、このスコープを使います
+SCOPES = ['https://www.googleapis.com/auth/spreadsheets']
+
+# スプレッドシートへの書き込み処理
+def write_to_sheet(data, spreadsheet_id, range_name):
     
-    return build('gmail', 'v1', credentials=creds)
-
-# メール作成・送信処理
-def send_email_with_sheet_link(data, to_email, spreadsheet_id):
-    """
-    Creates and sends an email with the details of the business meeting and a link to the spreadsheet.
-    """
-    service = get_gmail_service()
-
-    # 今日の日付を取得
-    today_date = datetime.date.today().strftime('%Y/%m/%d')
-    
-    # 会社名と会議時間を取得
-    company_name = data.get('company_name', '不明な会社')
-    meeting_start = data.get('meeting_start')
-    meeting_end = data.get('meeting_end')
-    
-    # 会議時間を整形
-    if meeting_start and meeting_end:
-        start_time_str = datetime.datetime.fromisoformat(meeting_start).strftime('%H:%M')
-        end_time_str = datetime.datetime.fromisoformat(meeting_end).strftime('%H:%M')
-        time_range = f"{start_time_str}～{end_time_str}"
-    else:
-        time_range = "時間未定"
-    
-    # 会議のURLを取得
-    conference_url = data.get('conference_url', 'URLなし')
-
-    # 件名と本文を作成
-    subject = f"{company_name} {time_range} {today_date}"
-    body_text = (
-        f"会社名: {company_name}\n"
-        f"日程: {today_date}\n"
-        f"時間: {time_range}\n"
-        f"会議のURL: {conference_url}\n"
-        f"スプレッドシートのURL: https://docs.google.com/spreadsheets/d/{spreadsheet_id}"
-    )
-
-    message = MIMEText(body_text)
-    message['to'] = to_email
-    message['subject'] = subject
-
+    # --- 認証部分をサービスアカウントに完全に切り替え ---
     try:
-        # メールを送信
-        raw_message = base64.urlsafe_b64encode(message.as_bytes()).decode()
-        sent_message = service.users().messages().send(
-            userId="me",
-            body={'raw': raw_message}
-        ).execute()
-        print(f"メッセージID: {sent_message['id']} でメールを送信しました。")
+        if not SERVICE_ACCOUNT_DATA: # 環境変数が設定されていない場合のチェック
+            print("エラー: GOOGLE_SA_CREDENTIALS環境変数が設定されていません。")
+            return
+            
+        # 1. JSON文字列をPythonの辞書（情報）に変換
+        info = json.loads(SERVICE_ACCOUNT_DATA) 
+        
+        # 2. JSONデータ（辞書）から認証情報を読み込む
+        creds = ServiceAccountCredentials.from_service_account_info(
+            info, scopes=SCOPES)
     except Exception as e:
-        print(f"メール送信に失敗しました: {e}")
+        print(f"サービスアカウントキーの読み込みに失敗しました: {e}")
+        return
+    # ---------------------------------------------
+    
+    try:
+        service = build('sheets', 'v4', credentials=creds)
+
+        values = [
+            [
+                data.get('meeting_start', ''),
+                data.get('company_name', 'N/A'),
+                data.get('meeting_summary', 'N/A'),
+                data.get('conference_url', 'N/A')
+            ]
+        ]
+        body = {
+            'values': values
+        }
+        
+        # スプレッドシートに行を追加（append）
+        result = service.spreadsheets().values().append(
+            spreadsheetId=spreadsheet_id, 
+            range=range_name,
+            valueInputOption='USER_ENTERED',
+            insertDataOption='INSERT_ROWS',
+            body=body
+        ).execute()
+
+        print(f"スプレッドシートに {result.get('updates').get('updatedCells')} セル書き込みました。")
+    except HttpError as err:
+        print(f"スプレッドシートへの書き込みに失敗しました: {err}")
+    except Exception as e:
+        print(f"予期せぬエラーが発生しました: {e}")
